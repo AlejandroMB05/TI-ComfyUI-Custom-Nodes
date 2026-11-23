@@ -1,7 +1,8 @@
 from .nodes import NODE_CLASS_MAPPINGS
 from .video_filter import NODE_CLASS_MAPPINGS as VIDEO_NODES
+from .nudenet_gate import NODE_CLASS_MAPPINGS as NUDENET_NODES
 
-NODE_CLASS_MAPPINGS = {**NODE_CLASS_MAPPINGS, **VIDEO_NODES}
+NODE_CLASS_MAPPINGS = {**NODE_CLASS_MAPPINGS, **VIDEO_NODES, **NUDENET_NODES}
 
 try:
     from server import PromptServer
