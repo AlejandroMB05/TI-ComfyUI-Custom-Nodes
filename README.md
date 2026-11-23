@@ -1,66 +1,146 @@
-# ComfyUI-Nudenet_Addon
+# TI GUI – ComfyUI Custom Nodes
 
-Adds two nodes on top of [ComfyUI-Nudenet](https://github.com/phuvinh010701/ComfyUI-Nudenet) for gating
-generation output instead of (or alongside) in-place censoring:
+This package adds Texas Instruments (TI) image-generation, image-adjustment, sampling, video-frame filtering, and generation-telemetry functionality to ComfyUI. The nodes are registered under the **TI GUI** and **TI GUI/Video** categories.
 
-- **Nudenet Detect** — runs the same detection as `ApplyNudenet`, but only outputs a `BOOLEAN`
-  (`True` if anything not in your whitelist was flagged anywhere in the image/video batch). Doesn't
-  modify any pixels.
-- **Select Image By Boolean** — picks between two `IMAGE` inputs based on a `BOOLEAN`. Use it to swap
-  in a static "Censored" placeholder image when `Nudenet Detect` returns `True`.
+## Contents
 
-## Requirements
+| File | Purpose |
+|---|---|
+| `__init__.py` | Registers the image and video node classes. When ComfyUI's server is available, it also attempts to install the telemetry integration. |
+| `nodes.py` | Defines the SD 1.5 model loader, image adjustments, contouring, and PNDM sampler nodes. |
+| `telemetry.py` | Collects generation timing and system-resource metrics, integrates with ComfyUI image execution, and exposes telemetry HTTP endpoints. |
+| `video_filter.py` | Defines NudeNet-based frame detection and filtering nodes, including a replacement-frame generator. |
 
-- **[ComfyUI-Nudenet](https://github.com/phuvinh010701/ComfyUI-Nudenet) must already be installed.**
-  This addon reuses its `NudenetModelLoader` / `FilteredLabel` nodes as inputs — it doesn't import its
-  code, but it needs those node types to exist in your graph.
-- The NudeNet ONNX model must be placed in your **models** directory under `Nudenet/`. Note: on
-  ComfyUI Desktop installs, this may be a **shared** models folder (e.g. `Comfy-Shared\models\Nudenet\`)
-  rather than the folder inside the install path — check your Desktop settings for the actual models
-  root if the model doesn't show up after installing.
-  - Model download: https://d2xl8ijk56kv4u.cloudfront.net/models/nudenet.onnx
+## Features
 
-## Install
+### Image-generation nodes (`TI GUI`)
 
-```bash
-cd ComfyUI/custom_nodes
-git clone <this-repo-url> ComfyUI-Nudenet_Addon
+- **`TIModelLoader`** – Loads an SD 1.5 Diffusers model directory and returns the ComfyUI `MODEL`, `CLIP`, and `VAE` objects. It can optionally apply the **Dynamic Black** LoRA.
+- **`TIAdjustments`** – Converts generated image tensors to PIL images and applies sharpening, contrast, color, and brightness adjustments. It also supports optional degamma processing and HED-based contouring.
+- **`TIPNDMSampler`** – Samples a latent using a PNDM scheduler. Its inputs include the model, positive and negative conditioning, latent, seed, step count, and guidance value.
+
+### Video-filtering nodes (`TI GUI/Video`)
+
+- **`TINudenetModelLoader`** – Loads a NudeNet ONNX model from ComfyUI's configured `Nudenet` model paths.
+- **`TIFilteredLabels`** – Creates the list of detection labels to exclude from filtering. Its boolean inputs default to the labels configured in `DEFAULT_BLOCKED` in `video_filter.py`.
+- **`TINudenetDetect`** – Evaluates an image batch (for example, video frames) and returns one boolean decision per frame.
+- **`TISelectImageByBoolean`** – Selects replacement images for frames whose corresponding boolean decision is true; other frames remain unchanged.
+- **`TIBlockedFrame`** – Creates a replacement image containing the text `CONTENT FILTERED` at the requested dimensions.
+
+The video nodes operate on image batches. A video workflow must connect its frame-extraction and video-assembly nodes around these nodes as appropriate.
+
+### Telemetry
+
+For image jobs submitted with the TI image-job metadata (`ti_job_id` and `ti_kind: "image"`), the telemetry integration records available timing and resource information. The metrics can include:
+
+- Queue, workflow, processing, and inference/generation-stage timing
+- Process RAM and CUDA allocated/reserved memory
+- GPU VRAM usage, utilization, temperature, and power when supported
+- CPU utilization
+- Cache status and collection warnings
+
+Telemetry JSON files are written to:
+
+```text
+<ComfyUI output directory>/ti_metrics/<prompt_id>.json
 ```
 
-Restart ComfyUI. Two new nodes will appear under the **Nudenet** category: **Nudenet Detect** and
-**Select Image By Boolean**.
+The integration adds these endpoints to the ComfyUI server:
 
-## Example wiring — replace flagged output with a "Censored" placeholder
+- `GET /ti/status` – Reports telemetry compatibility/errors, SD 1.5 availability, and contouring availability.
+- `GET /ti/metrics/{prompt_id}` – Returns the metrics JSON for a completed prompt. The prompt ID may contain only letters, numbers, and hyphens.
 
+Telemetry is best-effort: unavailable optional monitoring libraries or unsupported hardware metrics are reported as warnings where possible. A ComfyUI executor/sampler combination that does not match one of the validated profiles is reported by `/ti/status`; the telemetry wrapper will not be installed when its required ComfyUI interfaces are unavailable or the compatibility profile is unrecognized.
+
+## Installation
+
+1. Locate your ComfyUI installation's `custom_nodes` directory.
+2. Copy the entire `ti_gui` folder into that directory. The resulting layout should look like this:
+
+   ```text
+   ComfyUI/
+   └── custom_nodes/
+       └── ti_gui/
+           ├── __init__.py
+           ├── nodes.py
+           ├── telemetry.py
+           └── video_filter.py
+   ```
+
+3. Install any dependencies required by the features you plan to use in the **same Python environment used by ComfyUI**.
+4. Restart ComfyUI and check its startup log for import or node-registration errors.
+5. In the node search menu, look for the nodes under **TI GUI** and **TI GUI/Video**.
+
+## Dependencies and model files
+
+ComfyUI and its PyTorch environment are required. The package also uses the following libraries or integrations:
+
+| Dependency | Used for | Required when |
+|---|---|---|
+| `torch` | Tensor operations, sampling, and image batches | Using the package |
+| `numpy` | Image/tensor conversion and detection preprocessing | Using the package |
+| `Pillow` | Image adjustments and replacement-frame creation | Using the package |
+| `diffusers` | PNDM scheduler | Using `TIPNDMSampler` |
+| `psutil` | Process RAM and CPU metrics | Optional telemetry metrics |
+| `pynvml` | NVIDIA GPU utilization, VRAM, temperature, and power metrics | Optional NVIDIA telemetry metrics |
+| `controlnet-aux` | HED contour detection | Only when contouring is enabled |
+| `onnxruntime` | Running the NudeNet ONNX model | Only when using the NudeNet video nodes |
+| OpenCV (`cv2`) | Video-frame preprocessing and non-maximum suppression in the video filter | Only when using the NudeNet video nodes |
+
+The source files do not include the model weights. Configure or obtain the required model files separately:
+
+### Stable Diffusion 1.5
+
+`TIModelLoader` expects an existing **Diffusers-format SD 1.5 directory** containing `model_index.json`.
+
+- By default, it looks for the `sd15` directory among ComfyUI's configured Diffusers model paths.
+- Set the `TI_SD15_MODEL` environment variable to override the model location. A relative value is resolved against ComfyUI's Diffusers model paths; an absolute path is used directly.
+- The selected directory must contain `model_index.json`.
+
+### Dynamic Black LoRA (optional)
+
+To use the `Dynamic Black` feature in `TIModelLoader`, provide the LoRA safetensors file. The default expected location is:
+
+```text
+<custom-nodes parent>/loras/dynamic_black_v1_patched/pytorch_lora_weights.safetensors
 ```
-NudenetModelLoader ──┐
-FilteredLabel ─────────┼──> Nudenet Detect ──(BOOLEAN)──> condition
-VAE Decode (video) ───┘
 
-Load Image ("Censored" placeholder) ──> image_if_true ─┐
-VAE Decode (video) ──────────────────────> image_if_false ─┼──> Select Image By Boolean ──> Create Video ──> Save Video
+You can override this location with the `TI_DYNAMIC_BLACK_LORA` environment variable. The loader applies the LoRA to both the model and CLIP with a strength of `0.85`.
+
+### HED annotator weights (optional)
+
+Contouring uses `controlnet_aux.HEDdetector` and requests the annotator weights from `lllyasviel/Annotators`. The weights must be accessible in the ComfyUI environment. If the dependency or weights cannot be loaded, contouring raises an error with an installation/accessibility message.
+
+### NudeNet ONNX model (optional)
+
+Place the NudeNet ONNX model (by default, `nudenet.onnx`) in a configured ComfyUI model directory named `Nudenet`, typically:
+
+```text
+ComfyUI/models/Nudenet/nudenet.onnx
 ```
 
-If `Nudenet Detect` finds anything flagged anywhere in the batch, `Select Image By Boolean` swaps in
-the placeholder image and that gets encoded/saved instead of the real output.
+The loader registers the `Nudenet` model path and accepts `.onnx` files. It uses ONNX Runtime's CPU execution provider. The model must have the expected single NCHW float32 image input and output format supported by this implementation.
 
-## Tuning
+## Usage notes
 
-- `min_score` (0.0–1.0, default 0.2): detection confidence threshold. Lower = more sensitive, more
-  false positives. Higher = stricter, may miss borderline content.
-- Use `FilteredLabel` (from the base ComfyUI-Nudenet package) to whitelist categories that shouldn't
-  count as a detection — e.g. face, feet, belly — so only genuinely explicit categories trigger the gate.
+- **Image adjustments:** Connect an image batch to `TIAdjustments`. The adjustment values default to sharpness `1.0`, contrast `1.15`, color `1.05`, and brightness `1.0`. Enable `degamma` or `contouring` only when needed.
+- **PNDM sampling:** Connect the model, conditioning, and latent inputs to `TIPNDMSampler`. The default settings are seed `1234`, `50` steps, and guidance `7.5`.
+- **Video filtering:** Load the ONNX model, configure the label filter, and pass frame batches to `TINudenetDetect`. Use its boolean output to control `TISelectImageByBoolean`, with `TIBlockedFrame` (or another replacement image) connected as the true/replacement input.
+- **Telemetry:** The integration is activated during package import when ComfyUI's `PromptServer` instance is available. The telemetry wrapper specifically measures image jobs that include the expected TI metadata; ordinary jobs are passed through without TI metrics collection.
 
-### Known false positives to test against
+## Troubleshooting
 
-Motion blur, warm/tan color tones, and smooth curved textures can occasionally trigger false
-positives even on non-human content (running animals, fruit close-ups, sand dunes, etc). If you're
-seeing unexpected flags, try raising `min_score` first, then narrow down which label is firing using
-`ApplyNudenet` (which shows/censors the specific region) on the same clip.
+- **Nodes do not appear:** Confirm the folder is named `ti_gui`, is directly inside `ComfyUI/custom_nodes`, and contains all four Python files. Restart ComfyUI and inspect the startup log.
+- **SD 1.5 model error:** Confirm the configured directory exists and contains `model_index.json`. Check `TI_SD15_MODEL` and the Diffusers model paths.
+- **Dynamic Black LoRA error:** Confirm the safetensors file exists and is compatible with the loaded SD 1.5 model. Check `TI_DYNAMIC_BLACK_LORA` if using a custom path.
+- **Contouring unavailable:** Install `controlnet-aux` in ComfyUI's Python environment and ensure the HED annotator weights can be accessed.
+- **NudeNet model missing:** Put the ONNX file in a configured `Nudenet` model directory, then restart ComfyUI.
+- **ONNX Runtime import error:** Install `onnxruntime` in the Python environment used by ComfyUI.
+- **Missing telemetry values:** Some metrics depend on the operating system, GPU, drivers, and optional monitoring packages. Check the `warnings` field in the metrics JSON and the response from `/ti/status`.
 
-## Update
+## Notes and limitations
 
-```bash
-cd ComfyUI/custom_nodes/ComfyUI-Nudenet_Addon
-git pull
-```
+- This package provides ComfyUI custom nodes and a telemetry adapter; it does not include a complete ComfyUI installation, workflow JSON files, model checkpoints, LoRA weights, or NudeNet ONNX weights.
+- GPU metrics depend on NVIDIA NVML availability. CUDA memory metrics are only available when the active device is CUDA.
+- The video filter processes image batches; it does not itself decode or encode video files.
+- The README describes behavior implemented by the four included source files. Workflow-specific connections and deployment settings may need to be configured in ComfyUI.
