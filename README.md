@@ -8,6 +8,8 @@ This package adds Texas Instruments (TI) image-generation, image-adjustment, sam
 |---|---|
 | `__init__.py` | Registers the image and video node classes. When ComfyUI's server is available, it also attempts to install the telemetry integration. |
 | `nodes.py` | Defines the SD 1.5 model loader, image adjustments, contouring, and PNDM sampler nodes. |
+| `cleanup.py` | Registers the idle-only `POST /ti/cleanup` endpoint used by TI_GUI batches. |
+| `dynamic_black.py` | Uses BiRefNet to clean up the background before dithering. |
 | `telemetry.py` | Collects generation timing and system-resource metrics, integrates with ComfyUI image execution, and exposes telemetry HTTP endpoints. |
 | `video_filter.py` | Defines NudeNet-based frame detection and filtering nodes, including a replacement-frame generator. |
 
@@ -16,7 +18,7 @@ This package adds Texas Instruments (TI) image-generation, image-adjustment, sam
 ### Image-generation nodes (`TI GUI`)
 
 - **`TIModelLoader`** – Loads an SD 1.5 Diffusers model directory and returns the ComfyUI `MODEL`, `CLIP`, and `VAE` objects. It can optionally apply the **Dynamic Black** LoRA.
-- **`TIAdjustments`** – Converts generated image tensors to PIL images and applies sharpening, contrast, color, and brightness adjustments. It also supports optional degamma processing and HED-based contouring.
+- **`TIAdjustments`** – Converts generated image tensors to PIL images and applies sharpening, contrast, color, and brightness adjustments. It also supports optional degamma, HED-based contouring, Dynamic Black cleanup, and Pillow dithering.
 - **`TIPNDMSampler`** – Samples a latent using a PNDM scheduler. Its inputs include the model, positive and negative conditioning, latent, seed, step count, and guidance value.
 
 ### Video-filtering nodes (`TI GUI/Video`)
@@ -55,13 +57,15 @@ Telemetry is best-effort: unavailable optional monitoring libraries or unsupport
 ## Installation
 
 1. Locate your ComfyUI installation's `custom_nodes` directory.
-2. Copy the entire `ti_gui` folder into that directory. The resulting layout should look like this:
+2. Place the contents of this repository in a `ti_gui` folder inside that directory. Move any older TI package outside `custom_nodes` before restarting. The resulting layout should look like this:
 
    ```text
    ComfyUI/
    └── custom_nodes/
        └── ti_gui/
            ├── __init__.py
+         ├── cleanup.py
+         ├── dynamic_black.py
            ├── nodes.py
            ├── telemetry.py
            └── video_filter.py
@@ -84,8 +88,8 @@ ComfyUI and its PyTorch environment are required. The package also uses the foll
 | `psutil` | Process RAM and CPU metrics | Optional telemetry metrics |
 | `pynvml` | NVIDIA GPU utilization, VRAM, temperature, and power metrics | Optional NVIDIA telemetry metrics |
 | `controlnet-aux` | HED contour detection | Only when contouring is enabled |
-| `onnxruntime` | Running the NudeNet ONNX model | Only when using the NudeNet video nodes |
-| OpenCV (`cv2`) | Video-frame preprocessing and non-maximum suppression in the video filter | Only when using the NudeNet video nodes |
+| `onnxruntime` | Running BiRefNet and NudeNet ONNX models | Dynamic Black or NudeNet video filtering |
+| OpenCV (`cv2`) | Video-frame preprocessing and non-maximum suppression in the video filter | Dynamic Black or NudeNet video filtering |
 
 The source files do not include the model weights. Configure or obtain the required model files separately:
 
@@ -97,15 +101,14 @@ The source files do not include the model weights. Configure or obtain the requi
 - Set the `TI_SD15_MODEL` environment variable to override the model location. A relative value is resolved against ComfyUI's Diffusers model paths; an absolute path is used directly.
 - The selected directory must contain `model_index.json`.
 
-### Dynamic Black LoRA (optional)
+### Dynamic Black (optional)
 
-To use the `Dynamic Black` feature in `TIModelLoader`, provide the LoRA safetensors file. The default expected location is:
+Set both environment variables before launching ComfyUI Desktop. Use the full file paths from the Dynamic Black Hybrid handoff archive.
 
-```text
-<custom-nodes parent>/loras/dynamic_black_v1_patched/pytorch_lora_weights.safetensors
-```
+- `TI_DYNAMIC_BLACK_LORA` points to `pytorch_lora_weights.safetensors`.
+- `TI_DYNAMIC_BLACK_SEGMENTER` points to `birefnet.onnx`.
 
-You can override this location with the `TI_DYNAMIC_BLACK_LORA` environment variable. The loader applies the LoRA to both the model and CLIP with a strength of `0.85`.
+Install `onnxruntime` and `opencv-python-headless` in ComfyUI's Python environment. TIModelLoader applies the LoRA at strength 0.85, and TIAdjustments runs BiRefNet cleanup before dithering.
 
 ### HED annotator weights (optional)
 
@@ -130,7 +133,7 @@ The loader registers the `Nudenet` model path and accepts `.onnx` files. It uses
 
 ## Troubleshooting
 
-- **Nodes do not appear:** Confirm the folder is named `ti_gui`, is directly inside `ComfyUI/custom_nodes`, and contains all four Python files. Restart ComfyUI and inspect the startup log.
+- **Nodes do not appear:** Confirm the folder is named `ti_gui`, is directly inside `ComfyUI/custom_nodes`, and contains all six Python files. Restart ComfyUI and inspect the startup log.
 - **SD 1.5 model error:** Confirm the configured directory exists and contains `model_index.json`. Check `TI_SD15_MODEL` and the Diffusers model paths.
 - **Dynamic Black LoRA error:** Confirm the safetensors file exists and is compatible with the loaded SD 1.5 model. Check `TI_DYNAMIC_BLACK_LORA` if using a custom path.
 - **Contouring unavailable:** Install `controlnet-aux` in ComfyUI's Python environment and ensure the HED annotator weights can be accessed.
@@ -140,7 +143,7 @@ The loader registers the `Nudenet` model path and accepts `.onnx` files. It uses
 
 ## Notes and limitations
 
-- This package provides ComfyUI custom nodes and a telemetry adapter; it does not include a complete ComfyUI installation, workflow JSON files, model checkpoints, LoRA weights, or NudeNet ONNX weights.
+- This package provides ComfyUI custom nodes and a telemetry adapter; it does not include a complete ComfyUI installation, workflow JSON files, model checkpoints, LoRA weights, or ONNX weights.
 - GPU metrics depend on NVIDIA NVML availability. CUDA memory metrics are only available when the active device is CUDA.
 - The video filter processes image batches; it does not itself decode or encode video files.
-- The README describes behavior implemented by the four included source files. Workflow-specific connections and deployment settings may need to be configured in ComfyUI.
+- The README describes behavior implemented by the included source files. Workflow-specific connections and deployment settings may need to be configured in ComfyUI.

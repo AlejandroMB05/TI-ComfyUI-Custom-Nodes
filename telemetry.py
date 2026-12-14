@@ -289,11 +289,9 @@ import hashlib
 import importlib.util
 import json
 import logging
-import time
 from contextvars import ContextVar
 from pathlib import Path
 
-import torch
 from aiohttp import web
 
 _sampling = ContextVar("ti_sampling", default=None)
@@ -337,6 +335,10 @@ def generation_seconds(stages, sampling):
 
 
 VALIDATED_PROFILES = {
+    "f00bfd610cb001381603669e2cc01160ae37aaf3": (
+        "163a73b09122c62ad3e51ba4269599bc43b71d17de0eca859d171a118a0744a8",
+        "2850b400e0c07ddb73429f35e5da3de01952e7ee58f4c050124ea948cbda53ae",
+    ),
     "7fd919f0caff66a52289ea5b19cb6eaca0da04ef": (
         "dcac4074826ac9121624ad113f6027684650579da626e24a4011617aae5f3fc0",
         "a768a33b296c08055925f176e60e004a6f33fa95ecee3df6dd5583dccbc87a88",

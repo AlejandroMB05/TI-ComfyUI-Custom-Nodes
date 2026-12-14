@@ -1,6 +1,7 @@
 """TI image nodes; install this package in ComfyUI/custom_nodes."""
 import os
 from functools import lru_cache
+from itertools import product
 from .telemetry import timed_generation, _model_dtypes
 from pathlib import Path
 
@@ -31,8 +32,6 @@ def adjust(image, sharpness=1, contrast=1.15, color=1.05, brightness=1, degamma=
     if degamma:
         image = image.point([int((v / 255) ** (1 / 2.2) * 255) for v in range(256)] * 3)
     return image
-
-import torch
 
 def pndm_scheduler(steps):
     from diffusers import PNDMScheduler
@@ -82,6 +81,23 @@ def contour(image):
     return hed_detector()(image).resize(image.size, Image.Resampling.LANCZOS)
 
 
+def _comfy_lora_keys(weights):
+    """Map legacy Diffusers UNet tensor names to ComfyUI's UNet aliases."""
+    converted = {}
+    expected_layers = set()
+    for name, tensor in weights.items():
+        if name.startswith("unet.") and name.endswith((".lora.down.weight", ".lora.up.weight", ".alpha")):
+            module, separator, suffix = name[5:].rpartition(".lora.")
+            if separator:
+                expected_layers.add(module)
+                name = "lora_unet_" + module.replace(".", "_") + ".lora_" + suffix
+            else:
+                module = name[5:-len(".alpha")]
+                name = "lora_unet_" + module.replace(".", "_") + ".alpha"
+        converted[name] = tensor
+    return converted, len(expected_layers)
+
+
 class TIModelLoader:
     @classmethod
     def INPUT_TYPES(cls):
@@ -105,15 +121,18 @@ class TIModelLoader:
         if feature == "Dynamic Black":
             import comfy.sd
             import comfy.utils
-            default = Path(__file__).resolve().parents[2] / "loras/dynamic_black_v1_patched/pytorch_lora_weights.safetensors"
+            default = Path(__file__).resolve().parents[2] / "loras/dynamic_black/pytorch_lora_weights.safetensors"
             weights = Path(os.environ.get("TI_DYNAMIC_BLACK_LORA", str(default)))
             if not weights.is_file():
                 raise ValueError("Dynamic Black weights missing; set TI_DYNAMIC_BLACK_LORA in ComfyUI to the LoRA safetensors file")
             try:
                 lora = comfy.utils.load_torch_file(str(weights), safe_load=True)
+                lora, expected_layers = _comfy_lora_keys(lora)
                 patched_model, patched_clip = comfy.sd.load_lora_for_models(model, clip, lora, 0.85, 0.85)
                 if not patched_model.patches and not patched_clip.patcher.patches:
                     raise ValueError("No compatible model/CLIP patches found")
+                if expected_layers and len(patched_model.patches) != expected_layers:
+                    raise ValueError(f"Loaded {len(patched_model.patches)} of {expected_layers} expected UNet LoRA layers")
                 model, clip = patched_model, patched_clip
             except Exception as exc:
                 raise RuntimeError(f"Dynamic Black LoRA could not be applied: {exc}") from exc
@@ -126,7 +145,9 @@ class TIAdjustments:
         return {"required": {"images": ("IMAGE",),
             **{k: ("FLOAT", {"default": v, "min": 0, "max": 10}) for k,v in
                dict(sharpness=1, contrast=1.15, color=1.05, brightness=1).items()},
-            "degamma": ("BOOLEAN", {"default": False}), "contouring": ("BOOLEAN", {"default": False})}}
+            "degamma": ("BOOLEAN", {"default": False}), "contouring": ("BOOLEAN", {"default": False})},
+            "optional": {"dithering": (["Off", "Black and white", "Color"], {"default": "Off"}),
+                         "dynamic_black": ("BOOLEAN", {"default": False})}}
     RETURN_TYPES = ("IMAGE",)
     FUNCTION = "process"
     CATEGORY = "TI GUI"
@@ -136,13 +157,33 @@ class TIAdjustments:
     def to_pil(tensor):
         return Image.fromarray(np.clip(tensor.cpu().numpy() * 255, 0, 255).astype(np.uint8))
 
-    def process(self, images, contouring=False, **settings):
+    def process(self, images, contouring=False, dithering="Off", dynamic_black=False, **settings):
+        if dynamic_black:
+            default = Path(__file__).resolve().parents[2] / "loras/dynamic_black/birefnet.onnx"
+            weights = Path(os.environ.get("TI_DYNAMIC_BLACK_SEGMENTER", str(default)))
+            if not weights.is_file():
+                raise ValueError("Dynamic Black segmentation weights missing; set TI_DYNAMIC_BLACK_SEGMENTER in ComfyUI")
+            from .dynamic_black import finish
+        palette = None
+        if dithering == "Color":
+            palette = Image.new("P", (1, 1))
+            palette.putpalette([channel for rgb in product(range(0, 256, 51), repeat=3) for channel in rgb])
         result = []
         for tensor in images:
             image = self.to_pil(tensor)
             image = adjust(image, **settings)
             if contouring:
                 image = contour(image)
+            if dynamic_black:
+                image = finish(image, weights)
+            if dithering == "Black and white":
+                image = image.convert("L").convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("RGB")
+            elif palette is not None:
+                size = image.size
+                half_size = tuple((dimension + 1) // 2 for dimension in size)
+                image = image.resize(half_size, Image.Resampling.LANCZOS)
+                image = image.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG)
+                image = image.resize(size, Image.Resampling.NEAREST).convert("RGB")
             result.append(torch.from_numpy(np.asarray(image).copy()).float() / 255)
         return (torch.stack(result),)
 
